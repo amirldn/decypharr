@@ -190,7 +190,12 @@ func fillable(f *storage.File) bool {
 	return f != nil && !f.Deleted && f.Size > 0 && utils.IsMediaFile(f.Name)
 }
 
+// maxEntryFailures is how many files in a row may fail before a backfill pass
+// gives up on the rest of an entry.
+const maxEntryFailures = 2
+
 func (s *Service) fillEntry(ctx context.Context, entry *storage.Entry) {
+	consecutiveFails := 0
 	for name, f := range entry.Files {
 		if !fillable(f) {
 			continue
@@ -213,7 +218,17 @@ func (s *Service) fillEntry(ctx context.Context, entry *storage.Entry) {
 				return
 			}
 			s.logger.Debug().Err(err).Str("entry", entry.Name).Str("file", name).Msg("Edge cache fill failed")
+			if consecutiveFails++; consecutiveFails >= maxEntryFailures && ctx.Err() == nil {
+				// A torrent the provider can no longer serve (TorBox "reported
+				// missing", DATABASE_ERROR on requestdl) times out on every
+				// file, ~2 min each: one 26-file pack stalled the whole
+				// backfill for ~50 min a pass. Leave it for the next pass.
+				s.logger.Debug().Str("entry", entry.Name).Int("consecutive_failures", consecutiveFails).
+					Msg("Edge cache fill skipped the rest of the entry after repeated failures")
+				return
+			}
 		} else {
+			consecutiveFails = 0
 			s.filled.Add(1)
 			if n := s.filled.Load(); n%100 == 0 {
 				files, bytes := s.store.Usage()

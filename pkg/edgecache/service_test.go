@@ -162,3 +162,25 @@ func TestFillEntryStopsAtSizeMismatch(t *testing.T) {
 		t.Fatalf("failed = %d, want 1", s.failed.Load())
 	}
 }
+
+type failingSource struct{ fakeSource }
+
+func (f *failingSource) OpenForCache(ctx context.Context, e *storage.Entry, name string, off int64) (io.ReadCloser, error) {
+	f.opens.Add(1)
+	return nil, errors.New("head: context deadline exceeded")
+}
+
+// A torrent the provider can no longer serve fails on every file, each after
+// the full per-file timeout; the pass must move on after a couple of files.
+func TestFillEntryGivesUpAfterRepeatedFailures(t *testing.T) {
+	src := &failingSource{}
+	s := testService(t, &src.fakeSource)
+	s.source = src
+	s.fillEntry(context.Background(), entryWith(map[string]int64{"a.mkv": 100, "b.mkv": 100, "c.mkv": 100, "d.mkv": 100}))
+	if n := src.opens.Load(); n != 2 {
+		t.Fatalf("opened %d files of an entry that fails every file, want 2", n)
+	}
+	if s.failed.Load() != 2 {
+		t.Fatalf("failed = %d, want 2", s.failed.Load())
+	}
+}
