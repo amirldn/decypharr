@@ -476,7 +476,7 @@ func (t *httpTransport) openInner(ctx context.Context, pos int64) (io.ReadCloser
 		if e := request.BackpressureError(err); e != nil {
 			return nil, e
 		}
-		return nil, link.ClassifyTransportError(err)
+		return nil, &openFailure{host: linkHost(dl.DownloadLink), err: link.ClassifyTransportError(err)}
 	}
 	switch {
 	case resp.StatusCode == http.StatusPartialContent:
@@ -513,6 +513,23 @@ func (t *httpTransport) recover(ctx context.Context, err error, attempt int) err
 	if lerr == nil {
 		lerr = link.ClassifyTransportError(err)
 	}
+	// A link whose CDN node fails at connect/TLS/header stage twice in a row
+	// is not a blip: retrying the same link would spend every remaining
+	// attempt (up to ~12s each) on a dead node. Cool the node down and deal
+	// a fresh link, which Refresh steers away from cooling hosts.
+	hostDown := false
+	var of *openFailure
+	if attempt >= 1 && ctx.Err() == nil && errors.As(err, &of) && lerr.ShouldRetry() &&
+		!errors.Is(err, context.Canceled) {
+		hostDown = true
+		if t.noteSlow != nil && of.host != "" {
+			t.noteSlow(of.host, 0)
+		}
+		if t.logger != nil {
+			t.logger.Warn().Str("event", "cdn_open_failed").Str("host", of.host).Int("attempt", attempt).
+				Str("reason", lerr.Code).Msg("CDN node failed to open twice; fetching a fresh link")
+		}
+	}
 	// A degraded-but-alive stream: cool the CDN host down and arm the
 	// before/after report for the replacement body. The refetch branch below
 	// then swaps the link immediately instead of waiting for the scheduled
@@ -536,7 +553,7 @@ func (t *httpTransport) recover(ctx context.Context, err error, attempt int) err
 			wait = sessionBackoff(attempt)
 		}
 		return sleepCtx(ctx, min(wait, sessionMaxThrottleWait))
-	case lerr.ShouldRefetch(), lerr.ShouldDisableAccount():
+	case lerr.ShouldRefetch(), lerr.ShouldDisableAccount(), hostDown:
 		t.mu.Lock()
 		bad := t.last
 		t.mu.Unlock()
@@ -566,6 +583,23 @@ func (t *httpTransport) recover(ctx context.Context, err error, attempt int) err
 	default: // retryable: same link, short backoff
 		return sleepCtx(ctx, sessionBackoff(attempt))
 	}
+}
+
+// openFailure marks an error raised before any response arrived (dial, TLS
+// handshake, response headers), with the CDN host the link pointed at.
+type openFailure struct {
+	host string
+	err  error
+}
+
+func (e *openFailure) Error() string { return e.err.Error() }
+func (e *openFailure) Unwrap() error { return e.err }
+
+func linkHost(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Host
+	}
+	return ""
 }
 
 // clearSwapArmed drops a pending slow-stream report without emitting the

@@ -196,12 +196,31 @@ func New(dc config.Debrid, ratelimits map[string]ratelimit.Limiter) (*Torbox, er
 	if !existing {
 		limiter := requestdlOptions(dc, backoffMax, _log)
 		throttle.UseRequestdl(limiter, requestdlMatcher(func() string { return tb.Host }))
+		// Only API calls are serialized and journaled; CDN range reads run
+		// concurrently so a slow CDN node cannot stall every other request.
+		throttle.UseSerializedMatch(apiHostMatcher(func() string { return tb.Host }))
 		// One ticker per provider gate, including across manager reloads.
 		throttle.StartCounterLogging(context.Background(), request.CounterLogInterval)
 		sharedThrottle.byProvider[key] = throttle
 	}
 
 	return tb, nil
+}
+
+// apiHostMatcher reports whether a request targets this provider's API host
+// (any path). Requests to other hosts, such as CDN download links reached by
+// a redirect, are not serialized by the provider gate.
+func apiHostMatcher(host func() string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		if r.URL == nil {
+			return true
+		}
+		u, err := url.Parse(host())
+		if err != nil || u.Host == "" {
+			return true
+		}
+		return strings.EqualFold(r.URL.Host, u.Host)
+	}
 }
 
 // requestdlMatcher reports whether a request targets this provider's

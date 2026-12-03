@@ -310,14 +310,20 @@ func (q *QBit) handleSetCategory(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	category := getCategory(ctx)
 	hashes := getHashes(ctx)
+	if len(hashes) == 0 {
+		http.Error(w, "No hashes provided", http.StatusBadRequest)
+		return
+	}
+	// qBittorrent semantics: "all" targets every torrent, otherwise only the
+	// listed hashes. The filter used to be left nil, so one setCategory call
+	// recategorised every queued entry.
 	var filterFunc func(t *storage.Entry) bool
-
-	hashSet := make(map[string]bool)
-	if len(hashes) > 0 {
+	if !(len(hashes) == 1 && strings.EqualFold(hashes[0], "all")) {
+		hashSet := make(map[string]bool, len(hashes))
 		for _, h := range hashes {
-			hashSet[h] = true
+			hashSet[strings.ToLower(h)] = true
 		}
-
+		filterFunc = func(t *storage.Entry) bool { return hashSet[strings.ToLower(t.InfoHash)] }
 	}
 
 	updateFunc := func(t *storage.Entry) bool {

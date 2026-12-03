@@ -163,7 +163,10 @@ func New() *Manager {
 			MinVersion:         tls.VersionTLS12,
 			ClientSessionCache: tls.NewLRUClientSessionCache(200),
 		},
-		TLSHandshakeTimeout:    20 * time.Second,
+		TLSHandshakeTimeout: 20 * time.Second,
+		// A CDN node that accepts the connection but never answers must not
+		// hold a read open indefinitely; healthy nodes answer in under 3s.
+		ResponseHeaderTimeout:  45 * time.Second,
 		MaxIdleConns:           1000,
 		MaxIdleConnsPerHost:    500,
 		MaxConnsPerHost:        500,

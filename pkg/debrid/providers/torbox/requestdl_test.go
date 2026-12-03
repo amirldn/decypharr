@@ -196,3 +196,26 @@ func TestRequestdlBudgetGovernsOnlyRequestdl(t *testing.T) {
 		t.Fatalf("wire calls = %d, want 3", calls.Load())
 	}
 }
+
+func TestAPIHostMatcherSerializesOnlyTheAPIHost(t *testing.T) {
+	matcher := apiHostMatcher(func() string { return "https://api.torbox.app/v1" })
+	cases := []struct {
+		url   string
+		match bool
+	}{
+		{"https://api.torbox.app/v1/api/torrents/mylist", true},
+		{"https://api.torbox.app/v1/api/torrents/requestdl?token=x", true},
+		{"https://API.torbox.app/v1/api/user/me", true},
+		{"https://nexus-262.neur.tb-cdn.st/dld/abc?token=y", false},
+		{"https://store-031.weur.tb-cdn.st/dld/abc", false},
+	}
+	for _, c := range cases {
+		req, err := http.NewRequest(http.MethodGet, c.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := matcher(req); got != c.match {
+			t.Errorf("%s: got %v, want %v", c.url, got, c.match)
+		}
+	}
+}

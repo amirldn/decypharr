@@ -89,6 +89,13 @@ type Throttle struct {
 	// UseRequestdl and nil for providers that do not use it.
 	requestdl      *RequestdlLimiter
 	requestdlMatch func(*http.Request) bool
+
+	// serializedMatch selects the requests that must take wireMu and the
+	// durable gate journal: the provider's own API. Reads to any other host
+	// (CDN range opens) skip both, so one slow or dead CDN node cannot hold
+	// every other provider request behind its response headers. nil keeps the
+	// original behaviour: every request is serialized and journaled.
+	serializedMatch func(*http.Request) bool
 }
 
 func NewThrottle(threshold int, cooldown, backoffMax time.Duration, log zerolog.Logger) *Throttle {
@@ -135,6 +142,25 @@ func (b *Throttle) requestdlFor(req *http.Request) *RequestdlLimiter {
 		return nil
 	}
 	return limiter
+}
+
+// UseSerializedMatch sets the predicate for requests that must stay
+// serialized and journaled (the provider API). Reads that do not match, and
+// are not governed /requestdl calls, run concurrently: they still honor the
+// circuit (Before/waitRead), count toward the read counters, and a 429 still
+// trips the circuit and is journaled as blocked. Set once at provider startup.
+func (b *Throttle) UseSerializedMatch(match func(*http.Request) bool) {
+	b.mu.Lock()
+	b.serializedMatch = match
+	b.mu.Unlock()
+}
+
+// mustSerialize reports whether req takes wireMu and the gate journal.
+func (b *Throttle) mustSerialize(req *http.Request) bool {
+	b.mu.Lock()
+	match := b.serializedMatch
+	b.mu.Unlock()
+	return match == nil || match(req)
 }
 
 // RequestdlStats exposes the shared budget snapshot for the local API.
@@ -511,6 +537,9 @@ func (t *throttleTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			return nil, err
 		}
 	}
+	if t.read && limiter == nil && !t.throttle.mustSerialize(req) {
+		return t.roundTripUnserialized(req)
+	}
 	t.throttle.wireMu.Lock()
 	defer t.throttle.wireMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -549,6 +578,31 @@ func (t *throttleTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if t.read && resp != nil && resp.StatusCode == http.StatusTooManyRequests {
 		// Never drain a rate-limit body: even that can stall the read.
 		resp.Body.Close()
+		return nil, &ThrottleError{RetryAfter: t.throttle.Remaining()}
+	}
+	return resp, err
+}
+
+// roundTripUnserialized performs a CDN read without wireMu or the pending
+// journal write. The gate was already checked by the caller. Only a 429 is
+// recorded durably, under wireMu, so it orders with serialized API calls.
+func (t *throttleTransport) roundTripUnserialized(req *http.Request) (*http.Response, error) {
+	t.throttle.mu.Lock()
+	t.throttle.requests++
+	t.throttle.reads++
+	t.throttle.mu.Unlock()
+	resp, err := t.next.RoundTrip(req)
+	t.throttle.Observe(resp, true)
+	if err == nil && resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+		t.throttle.wireMu.Lock()
+		outcomeErr := t.throttle.persistOutcome(resp, nil)
+		t.throttle.wireMu.Unlock()
+		// Never drain a rate-limit body: even that can stall the read.
+		resp.Body.Close()
+		if outcomeErr != nil {
+			t.throttle.logger.Error().Err(outcomeErr).Msg("TorBox gate outcome not durable; refusing further requests")
+			return nil, &ThrottleError{RetryAfter: -1}
+		}
 		return nil, &ThrottleError{RetryAfter: t.throttle.Remaining()}
 	}
 	return resp, err
