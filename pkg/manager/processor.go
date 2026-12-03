@@ -151,8 +151,8 @@ func newTorrentQueueEntry(importReq *ImportRequest, status debridTypes.TorrentSt
 	now := time.Now()
 	torrent := &storage.Entry{
 		InfoHash:         importReq.Magnet.InfoHash,
-		Name:             importReq.Magnet.Name,
-		OriginalFilename: importReq.Magnet.Name,
+		Name:             utils.CleanReleaseName(importReq.Magnet.Name),
+		OriginalFilename: utils.CleanReleaseName(importReq.Magnet.Name),
 		Protocol:         config.ProtocolTorrent,
 		Size:             importReq.Magnet.Size,
 		Bytes:            importReq.Magnet.Size,
@@ -458,9 +458,7 @@ func applyDebridTorrentToEntry(torrent *storage.Entry, debridTorrent *debridType
 		torrent.Bytes = debridTorrent.GetSize()
 		torrent.Size = debridTorrent.GetSize()
 	}
-	if debridTorrent.Name != "" {
-		torrent.Name = debridTorrent.Name
-	}
+	torrent.Name = entryNameFromDebrid(torrent.Name, debridTorrent)
 	if debridTorrent.OriginalFilename != "" {
 		torrent.OriginalFilename = debridTorrent.OriginalFilename
 	}

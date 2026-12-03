@@ -3,6 +3,7 @@ package utils
 import (
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // videoExtensions is a set of known video file extensions (lowercase, without dot)
@@ -83,4 +84,18 @@ func IsVideoFile(path string) bool {
 	}
 	_, ok := videoExtensions[strings.ToLower(ext[1:])]
 	return ok
+}
+
+// CleanReleaseName trims whitespace and any leading emoji or symbol prefix
+// from a release name. Some indexers (Comet) prefix every result title with
+// an emoji such as "📄 ", which must not end up in folder names. Leading
+// brackets, letters and digits are kept, so "[Group] Show - 01" is unchanged.
+func CleanReleaseName(name string) string {
+	return strings.TrimSpace(strings.TrimLeftFunc(name, func(r rune) bool {
+		return unicode.IsSpace(r) ||
+			unicode.Is(unicode.So, r) || // emoji and other symbols
+			unicode.Is(unicode.Sk, r) || // modifier symbols (skin tones)
+			unicode.Is(unicode.Mn, r) || // variation selectors, combining marks
+			unicode.Is(unicode.Cf, r) // zero-width joiners
+	}))
 }

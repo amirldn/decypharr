@@ -366,7 +366,7 @@ func (m *Manager) processSyncTorrent(t *types.Torrent) (*storage.Entry, error) {
 		mt = &storage.Entry{
 			Protocol:         config.ProtocolTorrent,
 			InfoHash:         t.InfoHash,
-			Name:             t.Name,
+			Name:             entryNameFromDebrid("", t),
 			OriginalFilename: t.OriginalFilename,
 			Size:             size,
 			Bytes:            size,
