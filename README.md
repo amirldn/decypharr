@@ -146,6 +146,16 @@ and also wrap `TorrentFailedError`; a 404 or empty `mylist` reply is `TorrentNot
 lazy budgeted resolver) and `6fbd505` / `a0a11ed` (upstream's own take on the KGBos add and throttle work; to be
 reconciled at the next release).
 
+### 8. December 2026 fixes
+
+| Commit | Problem | Change |
+|---|---|---|
+| `a045bd7` | When TorBox names a cached multi-file pack after one of its files, the queue entry and symlink folder took that file's name, so Sonarr imported one episode and dropped the rest. | The entry keeps the Arr's release name (or the pack's top folder). Comet's leading emoji are stripped from queue names. |
+| `5bbd651` | Every TorBox request, including every CDN range open, held one provider-wide lock until its response headers arrived and wrote the gate journal twice (fsync). Reads ran one at a time, so a slow API call or a dead CDN node stalled all playback and imports (cold 2 MiB reads took 12–25s). | Only `api.torbox.app` calls are serialized and journaled; CDN reads run concurrently but still respect the circuit, and a CDN 429 still trips it. A CDN node that fails to open twice is cooled down and a fresh link dealt. 45s response-header timeout. qBit `setCategory` honours the listed hashes (it used to recategorise everything). |
+| `2153b8a` | TorBox renumbered the files of cached torrents (11 entries, 178 files on apollo, 22–26 Nov 2026) without changing the torrent id, status or file count, so decypharr kept requesting the old file ids: other files were served, short ones ended in HTTP 416 (edge-cache fills failed every backfill) and long ones streamed the wrong episode. | The torrent refresh compares file ids and resyncs the placement, dropping the renumbered files' edge-cache parts. Each stream open checks the served size (Content-Range total) against the entry; a mismatch fails as `size_mismatch` and triggers a resync instead of a 416 or wrong bytes. |
+
+Write-ups: `docs/operations/v2.7.2-rebase.md`.
+
 ### Where upstream already had our fix
 
 On rebasing onto v2.7.2, upstream code replaced fork code wherever upstream had shipped the same fix, and the
