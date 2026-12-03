@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -414,6 +415,14 @@ type httpTransport struct {
 	// file-relative.
 	base  int64
 	limit int64
+	// size is the expected byte length of the link target when the file is
+	// the whole target (limit==0). A response reporting another total means
+	// the link names a different file: the provider renumbered the torrent's
+	// files and the stored file id is stale. 0 disables the check.
+	size int64
+	// onSizeMismatch is told the served total when that happens, so the
+	// entry's placement can be resynced. nil is fine.
+	onSizeMismatch func(served int64)
 
 	mu   sync.Mutex
 	last types.DownloadLink
@@ -478,6 +487,14 @@ func (t *httpTransport) openInner(ctx context.Context, pos int64) (io.ReadCloser
 		}
 		return nil, &openFailure{host: linkHost(dl.DownloadLink), err: link.ClassifyTransportError(err)}
 	}
+	switch resp.StatusCode {
+	case http.StatusPartialContent, http.StatusOK, http.StatusRequestedRangeNotSatisfiable:
+		if err := t.checkServedSize(resp, absStart); err != nil {
+			_, _ = io.CopyN(io.Discard, resp.Body, 512)
+			resp.Body.Close()
+			return nil, err
+		}
+	}
 	switch {
 	case resp.StatusCode == http.StatusPartialContent:
 		return t.watchBody(resp, dl), nil
@@ -503,6 +520,58 @@ func (t *httpTransport) openInner(ctx context.Context, pos int64) (io.ReadCloser
 		resp.Body.Close()
 		return nil, link.ClassifyStreamStatus(status, header)
 	}
+}
+
+// checkServedSize compares the total size the server reports for the link
+// target with what the entry expects. Without it a stale provider file id
+// streamed another file: a shorter one ended early and the resume past its
+// end got HTTP 416, a longer one served the wrong file's bytes.
+func (t *httpTransport) checkServedSize(resp *http.Response, absStart int64) error {
+	if t.size <= 0 && t.limit <= 0 {
+		return nil
+	}
+	want := t.size
+	if t.limit > 0 {
+		want = t.base + t.limit
+	}
+	total := servedTotal(resp)
+	switch {
+	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
+		// A start inside the expected file is unsatisfiable only when the
+		// target is shorter than the entry says.
+		if absStart >= want || total == want || (t.limit > 0 && total >= want) {
+			return nil
+		}
+	case total < 0:
+		return nil // unknown: nothing to compare
+	case t.limit > 0 && total >= want, t.limit <= 0 && total == want:
+		return nil
+	}
+	if t.onSizeMismatch != nil {
+		t.onSizeMismatch(total)
+	}
+	return link.NewPermanentError(
+		fmt.Errorf("link serves a %d-byte file but %d bytes are expected (stale provider file id)", total, want),
+		"size_mismatch")
+}
+
+// servedTotal returns the full size of the link target reported by a 206/416
+// Content-Range ("bytes a-b/total", "bytes */total") or a 200 Content-Length,
+// or -1.
+func servedTotal(resp *http.Response) int64 {
+	if resp.StatusCode == http.StatusOK {
+		return resp.ContentLength
+	}
+	cr := resp.Header.Get("Content-Range")
+	slash := strings.LastIndexByte(cr, '/')
+	if slash < 0 {
+		return -1
+	}
+	total, err := strconv.ParseInt(strings.TrimSpace(cr[slash+1:]), 10, 64)
+	if err != nil || total < 0 {
+		return -1
+	}
+	return total
 }
 
 func (t *httpTransport) recover(ctx context.Context, err error, attempt int) error {
@@ -897,6 +966,15 @@ func (m *Manager) openSession(ctx context.Context, entry *storage.Entry, filenam
 		if br := file.ByteRange; br != nil {
 			ht.base = br[0]
 			ht.limit = file.Size
+		} else {
+			ht.size = file.Size
+		}
+		infohash, debridName := entry.InfoHash, entry.ActiveProvider
+		ht.onSizeMismatch = func(served int64) {
+			m.logger.Warn().Str("debrid", debridName).Str("entry", entry.Name).Str("file", filename).
+				Int64("expected_bytes", file.Size).Int64("served_bytes", served).
+				Msg("Link serves a different file than the entry expects; resyncing the placement")
+			m.submitPlacementResync(infohash)
 		}
 		t = ht
 	}

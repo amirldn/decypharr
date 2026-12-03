@@ -32,3 +32,25 @@ func (m *Manager) initEdgeCache() {
 
 // EdgeCache returns the head/tail store service, or nil when disabled.
 func (m *Manager) EdgeCache() *edgecache.Service { return m.edgeCache }
+
+// dropEdgeCacheParts removes the stored head/tail of the named files. Used when
+// a file's provider id changed: the parts may have been filled from another
+// file's bytes, and backfill refills them from the correct one.
+func (m *Manager) dropEdgeCacheParts(entry *storage.Entry, names []string) {
+	store := m.edgeCache.Store()
+	if store == nil || entry == nil {
+		return
+	}
+	for _, name := range names {
+		if f := entry.Files[name]; f != nil {
+			store.Remove(edgecache.Key(entry.InfoHash, name, f.Size))
+		}
+	}
+}
+
+func firstN(list []string, n int) []string {
+	if len(list) > n {
+		return list[:n]
+	}
+	return list
+}

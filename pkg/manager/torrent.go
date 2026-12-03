@@ -401,7 +401,14 @@ func (m *Manager) processSyncTorrent(t *types.Torrent) (*storage.Entry, error) {
 	}
 
 	// AddOrUpdate or update placement
+	previous := mt.Providers[t.Debrid]
 	placement := mt.AddTorrentProvider(t)
+	if changed := storage.ChangedFileIDs(previous, placement); len(changed) > 0 {
+		m.logger.Warn().Str("debrid", t.Debrid).Str("infohash", t.InfoHash).Str("name", mt.Name).
+			Int("files", len(changed)).Strs("changed", firstN(changed, 5)).
+			Msg("Provider renumbered files; placement file ids resynced")
+		m.dropEdgeCacheParts(mt, changed)
+	}
 	placement.Progress = t.Progress
 	if t.Status == types.TorrentStatusDownloaded {
 		downloadedAt := addedOn
@@ -461,6 +468,31 @@ func (m *Manager) refreshTorrent(infohash string) (*storage.Entry, error) {
 		}
 	}
 	return entry, nil
+}
+
+// placementResyncCooldown bounds how often one entry is resynced because its
+// links serve a different file; each resync is one provider API call.
+const placementResyncCooldown = 10 * time.Minute
+
+// submitPlacementResync re-reads an entry's torrent from its provider in the
+// background so stale provider file ids are replaced (see NeedsUpdate). The
+// periodic torrent refresh would do the same within its interval.
+func (m *Manager) submitPlacementResync(infohash string) {
+	if infohash == "" || m.storage == nil {
+		return
+	}
+	now := time.Now()
+	if last, loaded := m.placementResyncs.LoadOrStore(infohash, now); loaded {
+		if now.Sub(last.(time.Time)) < placementResyncCooldown {
+			return
+		}
+		m.placementResyncs.Store(infohash, now)
+	}
+	go func() {
+		if _, err := m.refreshTorrent(infohash); err != nil {
+			m.logger.Warn().Err(err).Str("infohash", infohash).Msg("Placement resync failed")
+		}
+	}()
 }
 
 // refreshDebridDownloadLinks refreshes download links for a specific debrid service

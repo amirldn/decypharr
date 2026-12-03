@@ -12,6 +12,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/internal/utils"
+	"github.com/sirrobot01/decypharr/pkg/manager/link"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
@@ -204,6 +205,13 @@ func (s *Service) fillEntry(ctx context.Context, entry *storage.Entry) {
 		}
 		if err := s.fillFile(ctx, entry, name, f.Size, key); err != nil {
 			s.failed.Add(1)
+			if lerr := link.GetLinkError(err); lerr != nil && lerr.Code == "size_mismatch" {
+				// The entry's provider file ids are stale and a resync is
+				// under way; its other files would fail the same way.
+				s.logger.Debug().Err(err).Str("entry", entry.Name).Str("file", name).
+					Msg("Edge cache fill skipped the rest of the entry: provider file ids are stale")
+				return
+			}
 			s.logger.Debug().Err(err).Str("entry", entry.Name).Str("file", name).Msg("Edge cache fill failed")
 		} else {
 			s.filled.Add(1)

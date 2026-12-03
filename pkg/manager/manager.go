@@ -54,6 +54,9 @@ type Manager struct {
 	arrRecoveryMu          sync.RWMutex
 	arrRecovery            ArrRecovery
 	reacquireNotifications sync.Map
+	// placementResyncs holds the last resync time per infohash requested by
+	// a stream that found its link serving a different file.
+	placementResyncs sync.Map
 
 	// Migration jobs tracking
 	migrationJobs   *xsync.Map[string, *storage.SwitcherJob]

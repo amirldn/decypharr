@@ -242,7 +242,39 @@ func (p *ProviderEntry) NeedsUpdate(remote *debridTypes.Torrent) bool {
 	if len(p.Files) == 0 {
 		return true
 	}
+	// The provider can renumber a cached torrent's files without changing
+	// the torrent id or status (TorBox did so for 11 torrents, 22-26 Nov
+	// 2026). A stale file id makes requestdl hand out another file's bytes,
+	// so any file the listing reports with a different id forces a resync.
+	// Listings without files or file ids (Real-Debrid, AllDebrid) never do.
+	for name, rf := range remote.Files {
+		if rf.Id == "" {
+			continue
+		}
+		if pf := p.Files[name]; pf != nil && pf.Id != "" && pf.Id != rf.Id {
+			return true
+		}
+	}
 	return false
+}
+
+// ChangedFileIDs lists files present in both placements whose provider file id
+// differs, i.e. files whose stored id pointed at different provider content.
+func ChangedFileIDs(old, cur *ProviderEntry) []string {
+	if old == nil || cur == nil {
+		return nil
+	}
+	var changed []string
+	for name, of := range old.Files {
+		nf := cur.Files[name]
+		if of == nil || nf == nil || of.Id == "" || nf.Id == "" {
+			continue
+		}
+		if of.Id != nf.Id {
+			changed = append(changed, name)
+		}
+	}
+	return changed
 }
 
 func (p *ProviderEntry) IsValid() bool {

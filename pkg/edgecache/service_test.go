@@ -12,6 +12,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/sirrobot01/decypharr/internal/request"
+	"github.com/sirrobot01/decypharr/pkg/manager/link"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
@@ -136,5 +137,28 @@ func TestPruneSkipsEmptyListing(t *testing.T) {
 	s.prune()
 	if s.store.Complete(Key("hash", "ep1.mkv", 100), 100) {
 		t.Fatal("prune kept a file no longer in the library")
+	}
+}
+
+type mismatchSource struct{ fakeSource }
+
+func (f *mismatchSource) OpenForCache(ctx context.Context, e *storage.Entry, name string, off int64) (io.ReadCloser, error) {
+	f.opens.Add(1)
+	return nil, link.NewPermanentError(errors.New("link serves a 31-byte file"), "size_mismatch")
+}
+
+// A size mismatch means the entry's provider file ids are stale; every other
+// file of the entry would cost a requestdl and fail the same way until the
+// placement is resynced, so the rest of the entry waits for the next pass.
+func TestFillEntryStopsAtSizeMismatch(t *testing.T) {
+	src := &mismatchSource{}
+	s := testService(t, &src.fakeSource)
+	s.source = src
+	s.fillEntry(context.Background(), entryWith(map[string]int64{"a.mkv": 100, "b.mkv": 100, "c.mkv": 100}))
+	if n := src.opens.Load(); n != 1 {
+		t.Fatalf("opened %d files after a size mismatch, want 1", n)
+	}
+	if s.failed.Load() != 1 {
+		t.Fatalf("failed = %d, want 1", s.failed.Load())
 	}
 }
