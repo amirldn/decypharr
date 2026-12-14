@@ -2,6 +2,7 @@ package arr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -164,12 +165,61 @@ func (s *Service) CleanupQueue(ctx context.Context, name string) error {
 			s.logger.Error().Err(err).Str("arr", name).Bool("remove_from_client", key.removeFromClient).Msg(msg)
 		}
 	}
+	s.forgetLeftImportBackoffs(name, manualImports)
 	for _, downloadID := range manualImports {
-		if err := s.ManualImport(ctx, name, downloadID); err != nil {
+		if s.importBackedOff(name, downloadID, now) {
+			continue
+		}
+		err := s.ManualImport(ctx, name, downloadID)
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrNothingToImport), errors.Is(err, ErrIncompleteCandidate):
+			// Retrying every pass changes nothing and costs the Arr a full
+			// manual import scan of the download each time.
+			s.backOffImport(name, downloadID, now)
+			s.logger.Info().Err(err).Str("arr", name).Str("download_id", downloadID).
+				Dur("retry_in", importBackoff).Msg("Queue cleanup: nothing importable, backing off")
+		default:
 			s.logger.Error().Err(err).Str("arr", name).Msg("Queue cleanup: manual import failed")
 		}
 	}
 	return nil
+}
+
+// importBackoff is how long queue cleanup leaves a download alone after a
+// manual import found nothing it could submit.
+const importBackoff = 6 * time.Hour
+
+func (s *Service) importBackedOff(name, downloadID string, now time.Time) bool {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	until, ok := s.importBackoff[name][downloadID]
+	return ok && now.Before(until)
+}
+
+func (s *Service) backOffImport(name, downloadID string, now time.Time) {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	if s.importBackoff == nil {
+		s.importBackoff = make(map[string]map[string]time.Time)
+	}
+	if s.importBackoff[name] == nil {
+		s.importBackoff[name] = make(map[string]time.Time)
+	}
+	s.importBackoff[name][downloadID] = now.Add(importBackoff)
+}
+
+// forgetLeftImportBackoffs drops backoffs for downloads that are no longer
+// queued for a manual import, so a re-grab with the same downloadId is tried
+// straight away.
+func (s *Service) forgetLeftImportBackoffs(name string, queued []string) {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	for downloadID := range s.importBackoff[name] {
+		if !slices.Contains(queued, downloadID) {
+			delete(s.importBackoff[name], downloadID)
+		}
+	}
 }
 
 // resolveQueueAction picks what to do with one queue item. Only failed items

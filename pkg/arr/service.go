@@ -31,8 +31,12 @@ type Service struct {
 
 	// cleanupSeen records, per instance and download ID, when an import
 	// problem was first seen, for the queue cleanup grace period.
-	cleanupMu   sync.Mutex
-	cleanupSeen map[string]map[string]time.Time
+	// importBackoff records, per instance and download ID, until when queue
+	// cleanup leaves a download alone after a manual import found nothing it
+	// could submit. Both are guarded by cleanupMu.
+	cleanupMu     sync.Mutex
+	cleanupSeen   map[string]map[string]time.Time
+	importBackoff map[string]map[string]time.Time
 
 	now func() time.Time // test hook; nil uses time.Now
 }
